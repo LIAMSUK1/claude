@@ -14,8 +14,13 @@ on every boot it logs the warning and returns without changing anything — the 
 on its own. 32 `glpi_plugin_glpiinventory_*` tables remain, and the schema is partial (the
 `configsecurities` SNMP table is missing).
 
-**Fix:** either install a GLPI-11-compatible build (1.6.x) and let GLPI upgrade the schema, or —
-since GLPI 11 ships native inventory — remove the plugin cleanly.
+Diagnostics confirmed the plugin was actively collecting inventory: three tables hold real data
+(`inventorycomputerstats` **8760 rows**, `configs` 43, `agentmodules` 6), and there are core
+references to clean (`profilerights` 135, `displaypreferences` 35, `crontasks` 4, `logs` 2).
+
+**Chosen fix: remove the plugin (GLPI 11 has native inventory), backing up the tables first.**
+Run `sql/00_backup_glpiinventory.sh`, then review and run `sql/02_cleanup_glpiinventory.sql`, then
+`php bin/console cache:clear`.
 
 ## Contents
 

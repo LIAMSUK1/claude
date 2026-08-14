@@ -92,9 +92,50 @@ php bin/console glpi:plugin:list
 And run [`sql/01_diagnose.sql`](../sql/01_diagnose.sql) against the `cmdb` schema to dump the
 registration row, the 32 tables, and any lingering references.
 
-## Fix
+## This install: what the diagnostics showed
 
-Pick **one** path.
+Running `sql/01_diagnose.sql` against `cmdb` confirmed the diagnosis and revealed that this is a
+plugin that was **actively collecting inventory**, not a purely empty leftover:
+
+- `glpi_plugins`: one row, `glpiinventory` `1.4.0`, `state = 1` (ACTIVATED).
+- 32 `glpi_plugin_glpiinventory_*` tables. Most are empty; three hold real data:
+  `inventorycomputerstats` (**8760 rows** — ~1 year of hourly computer stats),
+  `configs` (43), `agentmodules` (6).
+- `configsecurities` (SNMP creds) is **missing** → partial schema.
+- Core references to clean: `glpi_displaypreferences` (35), `glpi_profilerights` (135),
+  `glpi_crontasks` (4), `glpi_logs` (2). `savedsearches`, `notifications`,
+  `notificationtemplates`, `rules` are all 0.
+
+**Chosen plan: Path B (remove), backing up the plugin tables first.** GLPI 11 provides native
+inventory, so the plugin is being retired. The only irreplaceable data is the 8760-row stats
+history; it is dumped to a file before the tables are dropped so it can be restored later if ever
+needed.
+
+### Selected procedure (Path B, backup + manual cleanup)
+
+```bash
+# 0. Full DB safety net
+mysqldump --single-transaction --routines --triggers cmdb > cmdb-backup-$(date +%F).sql
+
+# 1. Targeted backup of the 32 glpiinventory tables (incl. the 8760-row stats)
+DB=cmdb ./sql/00_backup_glpiinventory.sh
+#    -> glpiinventory-tables-backup-YYYYMMDD-HHMMSS.sql
+
+# 2. Remove: drop tables + clear core references + delete the registration row
+mysql cmdb < sql/02_cleanup_glpiinventory.sql   # review it first
+
+# 3. Clear GLPI cache so the boot listener stops re-checking the plugin
+php bin/console cache:clear
+```
+
+After step 2, `sql/02_cleanup_glpiinventory.sql`'s final verification query should report
+`plugin_rows = 0` and `remaining_tables = 0`, and the boot warning stops.
+
+---
+
+## Reference: both fix paths
+
+Pick **one** path (Path B, above, is the one chosen for this install).
 
 ### Path A — You still want the plugin (keep inventory via glpiinventory)
 
@@ -136,9 +177,11 @@ Clean the database by hand with [`sql/02_cleanup_glpiinventory.sql`](../sql/02_c
 It removes the registration row, drops the 32 orphan tables, and clears the common core-table
 references. Read the safety notes at the top of that file first.
 
-> **Back up first.** Both B1 and B2 delete data. Take a full dump before running anything:
+> **Back up first.** Both B1 and B2 delete data. Take a full dump, plus a targeted dump of the
+> plugin tables (so the stats history survives), before running anything:
 > ```bash
 > mysqldump --single-transaction --routines --triggers cmdb > cmdb-backup-$(date +%F).sql
+> DB=cmdb ./sql/00_backup_glpiinventory.sh
 > ```
 
 ## Why `glpi:plugin:deactivate` didn't help
